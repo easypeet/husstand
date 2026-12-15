@@ -258,9 +258,18 @@ impl Db {
     pub fn open(path: &str) -> Res<Db> {
         let c = Connection::open(path)?;
         c.execute_batch(
-            "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+            "PRAGMA busy_timeout=5000; PRAGMA synchronous=NORMAL;
              PRAGMA foreign_keys=ON; PRAGMA cache_size=-512;",
         )?;
+        // Byttet til WAL venter ikke på andre av seg selv, så vi prøver igjen.
+        let mut tries = 0;
+        while let Err(e) = c.query_row("PRAGMA journal_mode=WAL", [], |_| Ok(())) {
+            tries += 1;
+            if tries > 100 {
+                return Err(e.into());
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         // IMMEDIATE: bare én prosess oppretter tabellene, og alt eller ingenting blir lagret.
         c.execute_batch("BEGIN IMMEDIATE")?;
         let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -273,12 +282,10 @@ impl Db {
         Ok(Db { c, rev: 1 })
     }
 
-    pub fn setting(&self, k: &str) -> Res<Option<String>> {
-        Ok(self.c.query_row("SELECT value FROM settings WHERE key=?", [k], |r| r.get(0)).optional()?)
-    }
-    pub fn set_setting(&self, k: &str, v: &str) -> Res<()> {
-        self.c.execute("INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [k, v])?;
-        Ok(())
+    /// Lagrer verdien hvis den mangler, og returnerer den som gjelder.
+    pub fn setting_or(&self, k: &str, v: &str) -> Res<String> {
+        self.c.execute("INSERT OR IGNORE INTO settings VALUES(?,?)", [k, v])?;
+        Ok(self.c.query_row("SELECT value FROM settings WHERE key=?", [k], |r| r.get(0))?)
     }
 
     // ---- Brukere ----

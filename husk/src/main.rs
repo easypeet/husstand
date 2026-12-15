@@ -292,14 +292,7 @@ async fn main() {
     });
     let token = match std::env::var("HUSK_TOKEN").ok().filter(|t| !t.is_empty()) {
         Some(t) => t,
-        None => match db.setting("token").ok().flatten() {
-            Some(t) => t,
-            None => {
-                let t = random_token();
-                db.set_setting("token", &t).expect("kan ikke lagre token");
-                t
-            }
-        },
+        None => db.setting_or("token", &random_token()).expect("kan ikke lagre token"),
     };
     // `husk token` brukes av oppstartsskriptet for å melde appen til Home Assistant.
     if args.get(1).map(String::as_str) == Some("token") {
