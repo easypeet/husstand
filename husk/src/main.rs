@@ -249,8 +249,13 @@ fn file(ctype: &'static str, cache: &'static str, b: impl Into<Body>) -> Respons
     )
         .into_response()
 }
+/// Endrer seg når filene endrer seg, så nettleseren henter nye etter en oppdatering.
+fn asset_hash() -> String {
+    let h = JS.iter().chain(CSS).fold(0xcbf29ce484222325u64, |h, b| (h ^ *b as u64).wrapping_mul(0x100000001b3));
+    format!("{h:016x}")
+}
 async fn index(_a: Auth) -> Response {
-    file("text/html; charset=utf-8", "no-store", INDEX.replace("{{v}}", env!("CARGO_PKG_VERSION")))
+    file("text/html; charset=utf-8", "no-store", INDEX.replace("{{v}}", &asset_hash()))
 }
 
 fn random_token() -> String {
@@ -326,7 +331,7 @@ async fn main() {
         .with_state(ctx);
 
     let l = tokio::net::TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)).await.expect("porten er opptatt");
-    println!("Husk {} lytter på port {port}", env!("CARGO_PKG_VERSION"));
+    println!("Husk lytter på port {port}");
     let stop = async {
         let mut t = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).unwrap();
         tokio::select! { _ = t.recv() => {}, _ = tokio::signal::ctrl_c() => {} }

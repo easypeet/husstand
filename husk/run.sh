@@ -23,5 +23,7 @@ announce() {
     fi
 }
 
-announce "$(/usr/bin/husk token)" &
+# Hentes før serveren starter, så de to ikke oppretter databasen samtidig.
+token="$(/usr/bin/husk token)"
+announce "$token" &
 exec /usr/bin/husk

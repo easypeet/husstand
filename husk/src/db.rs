@@ -258,15 +258,18 @@ impl Db {
     pub fn open(path: &str) -> Res<Db> {
         let c = Connection::open(path)?;
         c.execute_batch(
-            "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON;
-             PRAGMA cache_size=-512; PRAGMA busy_timeout=3000;",
+            "PRAGMA busy_timeout=5000; PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;
+             PRAGMA foreign_keys=ON; PRAGMA cache_size=-512;",
         )?;
+        // IMMEDIATE: bare én prosess oppretter tabellene, og alt eller ingenting blir lagret.
+        c.execute_batch("BEGIN IMMEDIATE")?;
         let v: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         if v == 0 {
-            c.execute_batch(&format!("BEGIN;{SCHEMA}COMMIT;"))?;
+            c.execute_batch(SCHEMA)?;
             c.execute("INSERT INTO lists(name,color,created_at) VALUES('Felles','blue',?)", [stamp(now())])?;
             c.execute("INSERT INTO lists(name,color,created_at) VALUES('Hage','green',?)", [stamp(now())])?;
         }
+        c.execute_batch("COMMIT")?;
         Ok(Db { c, rev: 1 })
     }
 

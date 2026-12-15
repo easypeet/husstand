@@ -14,4 +14,4 @@ RUN apk add --no-cache tzdata curl jq
 COPY --from=build /src/target/release/husk /usr/bin/husk
 COPY run.sh /run.sh
 CMD ["/run.sh"]
-LABEL io.hass.type="app" io.hass.version="0.1.0" io.hass.arch="aarch64|amd64"
+LABEL io.hass.type="app" io.hass.arch="aarch64|amd64"
