@@ -1,0 +1,4 @@
+configuration:
+  api_token:
+    name: Eget API-token
+    description: La stå tomt. Husk lager et tilfeldig token og deler det med Home Assistant selv.

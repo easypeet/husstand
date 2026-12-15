@@ -1,0 +1,70 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "Husk er allerede satt opp.",
+      "reauth_successful": "Tokenet er oppdatert."
+    },
+    "error": {
+      "cannot_connect": "Får ikke kontakt med Husk. Sjekk at appen kjører.",
+      "invalid_auth": "Tokenet er ikke riktig."
+    },
+    "step": {
+      "user": {
+        "title": "Koble til Husk",
+        "description": "Vanligvis finner Home Assistant appen av seg selv. Bruk dette bare hvis Husk kjører et annet sted.",
+        "data": {
+          "url": "Adresse",
+          "token": "API-token"
+        }
+      },
+      "confirm": {
+        "title": "Husk er funnet",
+        "description": "Vil du koble Home Assistant til Husk-appen?"
+      },
+      "reauth_confirm": {
+        "title": "Nytt token",
+        "description": "Husk godtar ikke tokenet lenger.",
+        "data": {
+          "token": "API-token"
+        }
+      }
+    }
+  },
+  "entity": {
+    "calendar": {
+      "calendar": {
+        "name": "Kalender"
+      }
+    },
+    "sensor": {
+      "overdue": {
+        "name": "Forfalt"
+      },
+      "today": {
+        "name": "I dag"
+      }
+    }
+  },
+  "services": {
+    "add": {
+      "name": "Legg til",
+      "description": "Legg til en oppgave eller avtale med vanlig norsk tekst.",
+      "fields": {
+        "text": {
+          "name": "Tekst",
+          "description": "For eksempel «tannlegen 3. mars klokka 14»."
+        }
+      }
+    },
+    "done": {
+      "name": "Marker som gjort",
+      "description": "Huk av oppgaven som ligner mest på teksten.",
+      "fields": {
+        "text": {
+          "name": "Tekst",
+          "description": "For eksempel «vannet plantene»."
+        }
+      }
+    }
+  }
+}

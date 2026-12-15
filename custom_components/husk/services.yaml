@@ -1,0 +1,14 @@
+add:
+  fields:
+    text:
+      required: true
+      example: "vanne plantene hver onsdag"
+      selector:
+        text:
+done:
+  fields:
+    text:
+      required: true
+      example: "vannet plantene"
+      selector:
+        text:

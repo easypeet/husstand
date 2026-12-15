@@ -1,0 +1,4 @@
+configuration:
+  api_token:
+    name: Custom API token
+    description: Leave empty. Husk creates a random token and shares it with Home Assistant by itself.

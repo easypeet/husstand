@@ -1,0 +1,44 @@
+# Laget av Husk-integrasjonen. Endringer her blir overskrevet ved oppdatering.
+language: nb
+intents:
+  HuskAdd:
+    data:
+      - sentences:
+          - "legg (til|inn) {husk_text:text}"
+          - "husk [å|at|på] {husk_text:text}"
+          - "(minn|påminn) (meg|oss) (på|om) [å|at] {husk_text:text}"
+          - "[lag] [en] ny (oppgave|avtale) {husk_text:text}"
+          - "noter [at|å] {husk_text:text}"
+  HuskDone:
+    data:
+      - sentences:
+          - "[nå] (jeg|vi) har [nå] {husk_text:text}"
+          - "nå har (jeg|vi) {husk_text:text}"
+          - "{husk_text:text} er (gjort|ferdig|fikset|unnagjort)"
+          - "(marker|merk|kryss av|huk av|kvitter ut) [for] {husk_text:text} [som (gjort|ferdig|utført)]"
+          - "[jeg er|vi er] (ferdig|ferdige) med [å] {husk_text:text}"
+  HuskAgenda:
+    data:
+      - sentences:
+          - "hva (må|skal|bør) (vi|jeg) (gjøre|huske) [i dag]"
+          - "hva (står|er) på (planen|lista|programmet) [i dag]"
+          - "hva skjer i dag"
+          - "hvilke (oppgaver|gjøremål) har (vi|jeg) [i dag]"
+        slots:
+          period: idag
+      - sentences:
+          - "hva (må|skal|bør) (vi|jeg) (gjøre|huske) (denne|i løpet av) (uka|uken)"
+          - "hva (står|er) på (planen|lista|programmet) denne (uka|uken)"
+          - "hva skjer denne (uka|uken)"
+          - "hvilke (oppgaver|gjøremål) har (vi|jeg) denne (uka|uken)"
+        slots:
+          period: uke
+      - sentences:
+          - "hva (er|har) [vi|jeg] (forfalt|glemt|over fristen)"
+          - "hva har (vi|jeg) glemt [å gjøre]"
+          - "hva ligger (vi|jeg) etter med"
+        slots:
+          period: forfalt
+lists:
+  husk_text:
+    wildcard: true

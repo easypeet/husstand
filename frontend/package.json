@@ -1,0 +1,7 @@
+{
+  "name": "husk-frontend",
+  "private": true,
+  "type": "module",
+  "scripts": { "dev": "vite", "build": "vite build" },
+  "devDependencies": { "svelte": "^5", "vite": "^7", "@sveltejs/vite-plugin-svelte": "^6" }
+}

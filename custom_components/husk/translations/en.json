@@ -1,0 +1,70 @@
+{
+  "config": {
+    "abort": {
+      "already_configured": "Husk is already set up.",
+      "reauth_successful": "The token was updated."
+    },
+    "error": {
+      "cannot_connect": "Cannot reach Husk. Check that the app is running.",
+      "invalid_auth": "The token is not correct."
+    },
+    "step": {
+      "user": {
+        "title": "Connect to Husk",
+        "description": "Home Assistant normally finds the app by itself. Use this only if Husk runs somewhere else.",
+        "data": {
+          "url": "URL",
+          "token": "API token"
+        }
+      },
+      "confirm": {
+        "title": "Husk was found",
+        "description": "Do you want to connect Home Assistant to the Husk app?"
+      },
+      "reauth_confirm": {
+        "title": "New token",
+        "description": "Husk no longer accepts the token.",
+        "data": {
+          "token": "API token"
+        }
+      }
+    }
+  },
+  "entity": {
+    "calendar": {
+      "calendar": {
+        "name": "Calendar"
+      }
+    },
+    "sensor": {
+      "overdue": {
+        "name": "Overdue"
+      },
+      "today": {
+        "name": "Today"
+      }
+    }
+  },
+  "services": {
+    "add": {
+      "name": "Add",
+      "description": "Add a task or appointment using plain Norwegian text.",
+      "fields": {
+        "text": {
+          "name": "Text",
+          "description": "For example \"tannlegen 3. mars klokka 14\"."
+        }
+      }
+    },
+    "done": {
+      "name": "Mark as done",
+      "description": "Completes the task that best matches the text.",
+      "fields": {
+        "text": {
+          "name": "Text",
+          "description": "For example \"vannet plantene\"."
+        }
+      }
+    }
+  }
+}
