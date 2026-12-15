@@ -141,7 +141,17 @@ class HuskCard extends HTMLElement {
     else if ('undo' in d) this._act(this._toast.undo, 'undo');
   }
 }
-if (!customElements.get('husk-card')) {
-  customElements.define('husk-card', HuskCard);
-  (window.customCards ||= []).push({ type: 'husk-card', name: 'Husk', description: 'Felles gjøremål: forfalt, i dag og denne uka.' });
+
+// Home Assistant bytter ut window.customElements mens siden starter. Registreres kortet før det,
+// finner dashboardet det aldri («Configuration error»). Derfor venter vi til appen selv er registrert.
+const register = () => {
+  if (!customElements.get('husk-card')) customElements.define('husk-card', HuskCard);
+};
+Promise.race([
+  customElements.whenDefined('home-assistant'),
+  new Promise((done) => setTimeout(done, 15000)),
+]).then(register);
+window.customCards ||= [];
+if (!window.customCards.some((c) => c.type === 'husk-card')) {
+  window.customCards.push({ type: 'husk-card', name: 'Husk', description: 'Felles gjøremål: forfalt, i dag og denne uka.' });
 }
