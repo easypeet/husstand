@@ -28,6 +28,10 @@ pipeline: preferred                 # assistenten mikrofonen bruker: preferred, 
 
 Trykk på en oppgave for å se notatene, når den sist ble gjort, og for å hoppe over den denne gangen.
 
+Kortet er laget for å leses i forbifarten. Hver oppgave får et ikon ut fra ordene i tittelen, og farge etter
+hvor mye det haster: rødt over fristen, oransje i dag eller med to dager igjen, gult denne uka eller når
+mesteparten av tiden har gått. Er kortet bredt nok, står «Kommer» i en egen kolonne til høyre.
+
 ### Mikrofon uten «husk å»
 
 Integrasjonen har en egen samtaleagent, **Husk** (`conversation.husk`), som legger til alt den hører.
