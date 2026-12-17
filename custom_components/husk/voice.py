@@ -10,7 +10,7 @@ from typing import override
 import probatio as vol
 
 from homeassistant.components.todo import DOMAIN as TODO_DOMAIN
-from homeassistant.core import HomeAssistant
+from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import intent
 
@@ -28,6 +28,24 @@ def _coordinator(hass: HomeAssistant) -> HuskCoordinator:
     if not entries:
         raise intent.IntentHandleError("Husk er ikke klar")
     return entries[0].runtime_data
+
+
+async def async_add(hass: HomeAssistant, coordinator: HuskCoordinator, text: str, context: Context | None) -> str:
+    """Legg til fra fri tekst, og gi svaret som skal sies."""
+    # «legg til melk på handlelista» skal fortsatt havne på den vanlige handlelista.
+    if (m := _SHOPPING.search(text)) and hass.states.get(_SHOPPING_ENTITY):
+        item = text[: m.start()].strip()
+        item = item[:1].upper() + item[1:]
+        await hass.services.async_call(
+            TODO_DOMAIN,
+            "add_item",
+            {"entity_id": _SHOPPING_ENTITY, "item": item},
+            blocking=True,
+            context=context,
+        )
+        return f"{item} er lagt på handlelista."
+    r = await coordinator.act("POST", "quick", {"text": text}, user_of(context))
+    return r["speech"]
 
 
 class _Handler(intent.IntentHandler):
@@ -62,21 +80,7 @@ class AddHandler(_Handler):
 
     @override
     async def _run(self, obj: intent.Intent, text: str) -> str:
-        hass = obj.hass
-        # «legg til melk på handlelista» skal fortsatt havne på den vanlige handlelista.
-        if (m := _SHOPPING.search(text)) and hass.states.get(_SHOPPING_ENTITY):
-            item = text[: m.start()].strip()
-            item = item[:1].upper() + item[1:]
-            await hass.services.async_call(
-                TODO_DOMAIN,
-                "add_item",
-                {"entity_id": _SHOPPING_ENTITY, "item": item},
-                blocking=True,
-                context=obj.context,
-            )
-            return f"{item} er lagt på handlelista."
-        r = await _coordinator(hass).act("POST", "quick", {"text": text}, user_of(obj.context))
-        return r["speech"]
+        return await async_add(obj.hass, _coordinator(obj.hass), text, obj.context)
 
 
 class DoneHandler(_Handler):

@@ -16,11 +16,24 @@ Last ned, start Home Assistant på nytt, og legg til **Husk** når den dukker op
 ```yaml
 type: custom:husk-card
 title: Husk
-show: [forfalt, idag, uke, aktiv]   # også: senere, uten
+show: [forfalt, idag, uke, aktiv, neste]   # også: senere, uten
+next: 4                             # hvor mange «Kommer» (neste) skal vise
 ask_who: true                       # spør hvem som gjorde det, for felles skjerm
+hide_users: [IPad]                  # navn som ikke skal kunne velges, f.eks. nettbrettets bruker
 private: false                      # vis egne private lister
 add: true                           # felt for å legge til
+mic: true                           # mikrofonknapp ved siden av feltet
+pipeline: preferred                 # assistenten mikrofonen bruker: preferred, last_used eller en id
 ```
+
+Trykk på en oppgave for å se notatene, når den sist ble gjort, og for å hoppe over den denne gangen.
+
+### Mikrofon uten «husk å»
+
+Integrasjonen har en egen samtaleagent, **Husk** (`conversation.husk`), som legger til alt den hører.
+Lag en assistent under Innstillinger → Taleassistenter med norsk tale-til-tekst og **Husk** som samtaleagent,
+og sett id-en dens som `pipeline` i kortet. Da holder det å trykke på mikrofonen og si
+«tannlegen tredje mars klokka fjorten». Agenten forstår også «jeg har vannet plantene» og «hva må vi gjøre i dag?».
 
 ## Tale
 

@@ -177,3 +177,38 @@ async def test_ingen_adgang_uten_token(husk, headers):
         for p in ("/", "/api/state", "/api/history"):
             async with c.get(husk + p, headers=headers) as r:
                 assert r.status == 401
+
+
+async def test_egen_agent_trenger_ingen_innledning(hass, entry, hass_admin_user):
+    ctx = Context(user_id=hass_admin_user.id)
+
+    async def ask(text):
+        r = await conversation.async_converse(hass, text, None, ctx, language="nb", agent_id="conversation.husk")
+        return r.response.speech["plain"]["speech"]
+
+    assert await ask("tannlegen tredje mars klokka fjorten") == "Lagt til Tannlegen, 3. mars klokka 14:00."
+    assert (await ask("husk å vanne plantene i dag")).startswith("Lagt til Vanne plantene")
+    assert (await ask("Legg til rydde boden i morgen")).startswith("Lagt til Rydde boden")
+    assert [i["summary"] for i in await items(hass)] == ["Vanne plantene", "Rydde boden"]  # avtaler er ikke gjøremål
+    assert (await ask("jeg har vannet plantene")).startswith("Fint, Vanne plantene er gjort")
+    assert (await ask("rydde boden er gjort")).startswith("Fint, Rydde boden er gjort")
+    assert "Tannlegen" not in await ask("hva må vi gjøre i dag")
+    assert (await ask("hva har vi glemt")).startswith("Ingenting er over fristen")
+    hass.states.async_set("todo.shopping_list", "0")
+    added = []
+
+    async def add(call):
+        added.append(call.data)
+
+    hass.services.async_register("todo", "add_item", add)
+    assert await ask("melk på handlelista") == "Melk er lagt på handlelista."
+    assert added[0]["item"] == "Melk"
+
+
+async def test_alle_i_husstanden_kan_velges(hass, hass_admin_user, hass_read_only_user, entry):
+    hass_admin_user.name = "Petter"
+    hass_read_only_user.name = "Julie"
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    s = await entry.runtime_data.api.call("GET", "state")
+    assert {"Petter", "Julie"} <= {u["name"] for u in s["users"]}
