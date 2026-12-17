@@ -1,36 +1,99 @@
 // Husk-kort for Home Assistant-dashboard. Snakker med integrasjonen over WebSocket,
 // så det virker uten egen innlogging, også på en skjerm på veggen.
-const GROUPS = { forfalt: 'Forfalt', idag: 'I dag', uke: 'Denne uka', aktiv: 'Kan gjøres nå', senere: 'Senere', uten: 'Uten dato', neste: 'Kommer' };
+const GROUPS = { forfalt: 'Over fristen', idag: 'I dag', uke: 'Denne uka', aktiv: 'Kan gjøres nå', senere: 'Senere', uten: 'Uten dato', neste: 'Kommer' };
+// Det som skal gjøres nå, står for seg. Resten er til orientering.
+const LATER = new Set(['neste', 'senere', 'uten']);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const cap = (s) => (s ? s[0].toUpperCase() + s.slice(1) : '');
 const day = (iso) => new Date(iso).toLocaleDateString('nb-NO', { day: 'numeric', month: 'short' });
+const days = (a, b) => Math.round((Date.parse(a.slice(0, 10)) - Date.parse(b.slice(0, 10))) / 864e5);
 const MIC = '<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><path fill="currentColor" d="M12 2a3 3 0 0 1 3 3v6a3 3 0 0 1-6 0V5a3 3 0 0 1 3-3m7 9c0 3.53-2.61 6.44-6 6.93V21h-2v-3.07c-3.39-.49-6-3.4-6-6.93h2a5 5 0 0 0 10 0z"/></svg>';
 
+// Ikon ut fra ordene i tittelen. Første treff vinner, så det mest spesifikke står først.
+const ICONS = [
+  [/røykvarsl/, 'mdi:smoke-detector-variant'], [/brann|slukk/, 'mdi:fire-extinguisher'],
+  [/avfukt/, 'mdi:air-humidifier'], [/varmepumpe/, 'mdi:heat-pump'], [/filter|kjøkkenvift|ventila/, 'mdi:air-filter'],
+  [/takrenne|nedløp|\btak/, 'mdi:home-roof'], [/\bmal(e|ing)\b|beis/, 'mdi:format-paint'],
+  [/plomme|morell|bær|eple|pære|frukt/, 'mdi:fruit-cherries'], [/\brose/, 'mdi:flower'],
+  [/\bså\b|frø|etterså/, 'mdi:seed'], [/plen|gress|gjødsl|klipp/, 'mdi:grass'], [/beskj|trær|\btre\b|busk|hekk/, 'mdi:tree'],
+  [/vanne|plante|kaktus|blomst/, 'mdi:watering-can'], [/løv|rake/, 'mdi:leaf'], [/snø|måk|strø/, 'mdi:snowflake'],
+  [/tannlege|tann/, 'mdi:tooth'], [/lege|vaksine|resept|apotek/, 'mdi:stethoscope'], [/frisør|klipp håret/, 'mdi:content-cut'],
+  [/strøm|norgespris|elhub/, 'mdi:lightning-bolt'], [/betal|faktura|regning|skatt|forsikring/, 'mdi:cash'],
+  [/søppel|avfall|boss|papir|glass og metall/, 'mdi:trash-can'], [/klesvask|vaskemaskin/, 'mdi:washing-machine'],
+  [/vask|rengjør|støvsug|\bbad\b/, 'mdi:broom'], [/\bbil|dekk|eu-kontroll/, 'mdi:car'], [/sykkel/, 'mdi:bicycle'],
+  [/pipe|feie|peis|\bved\b/, 'mdi:fireplace'], [/batteri/, 'mdi:battery'], [/bursdag|gave/, 'mdi:cake-variant'],
+  [/kjøp|handle|bestill/, 'mdi:cart'], [/rydd|\bbod|loft|kjeller/, 'mdi:package-variant'], [/vann|lekk|rør|sluk/, 'mdi:water'],
+  [/skole|barnehage|foreldremøte/, 'mdi:school'], [/ring|telefon/, 'mdi:phone'], [/reise|fly|ferie|pass/, 'mdi:airplane'],
+];
+const icon = (t) => {
+  const s = String(t.title).toLowerCase();
+  for (const [re, i] of ICONS) if (re.test(s)) return i;
+  if (t.kind === 'event') return 'mdi:calendar';
+  return /hage/i.test(t.list || '') ? 'mdi:sprout' : 'mdi:clipboard-check-outline';
+};
+
+// Hvor mye det haster: 3 rødt (over fristen), 2 oransje (i dag eller helt på tampen),
+// 1 gult (denne uka, eller har ligget lenge), 0 rolig.
+const urgency = (t, g, today) => {
+  if (g === 'forfalt') return 3;
+  if (g === 'idag') return 2;
+  if (LATER.has(g) || !t.due) return 0;
+  const left = days(t.due, today);
+  if (left <= 2) return 2;
+  if (g === 'uke' || left <= 7) return 1;
+  if (t.start && days(t.due, t.start) > 0 && days(today, t.start) / days(t.due, t.start) >= 0.6) return 1;
+  return 0;
+};
+const dueText = (t, g, today) => {
+  if (g === 'forfalt' && t.days_late > 0) return `${t.days_late} ${t.days_late === 1 ? 'dag' : 'dager'} over`;
+  if (g === 'idag') return t.due.length > 10 ? `Kl. ${t.due.slice(11, 16)}` : 'I dag';
+  if (g === 'aktiv' && t.due) {
+    const left = days(t.due, today);
+    return left <= 0 ? 'Siste dag' : `${left} ${left === 1 ? 'dag' : 'dager'} igjen`;
+  }
+  return cap(t.due_text);
+};
+
 const CSS = `
-:host{display:block}
-ha-card{padding:16px;display:flex;flex-direction:column;gap:4px;height:100%;box-sizing:border-box;overflow:auto}
-h2{margin:0 0 6px;font-size:22px;font-weight:600;line-height:1.2}
-h3{margin:14px 0 2px;font-size:15px;font-weight:600;color:var(--secondary-text-color)}
-h3.forfalt{color:var(--error-color)}h3.idag{color:var(--primary-color)}
-.t{display:flex;align-items:center;gap:12px;padding:6px 0;border-top:1px solid var(--divider-color)}
+:host{display:block;--u0:var(--secondary-text-color);--u1:#f2cf2e;--u2:#ff8a1f;--u3:var(--error-color,#db4437);--ok:var(--success-color,#43a047)}
+ha-card{padding:16px 18px;display:flex;flex-direction:column;gap:6px;height:100%;box-sizing:border-box;overflow:auto;container-type:inline-size}
+header{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:4px}
+h2{margin:0;font-size:24px;font-weight:700;line-height:1.2;flex:1}
+.pill{display:inline-flex;align-items:center;gap:6px;min-height:32px;padding:0 12px;border-radius:99px;font-size:15px;font-weight:700;color:var(--u);background:color-mix(in srgb,var(--u) 18%,transparent)}
+.pill ha-icon{--mdc-icon-size:18px}
+h3{margin:14px 0 4px;font-size:14px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;color:var(--secondary-text-color)}
+h3.forfalt{color:var(--u3)}h3.idag{color:var(--u2)}
+.cols{display:grid;grid-template-columns:1fr;gap:0 28px;align-items:start}
+.col>h3:first-child{margin-top:8px}
+.t{--u:var(--u0);display:flex;align-items:center;gap:12px;padding:8px 8px 8px 10px;margin:4px 0;border-radius:12px;border-left:4px solid transparent}
+.t.u1,.t.u2,.t.u3{border-left-color:var(--u);background:color-mix(in srgb,var(--u) 9%,transparent)}
+.t.u1{--u:var(--u1)}.t.u2{--u:var(--u2)}.t.u3{--u:var(--u3)}.t.u3{background:color-mix(in srgb,var(--u) 16%,transparent)}
 .t.busy{opacity:.4}
 button{font:inherit;color:inherit;border:0;background:none;cursor:pointer;-webkit-tap-highlight-color:transparent}
 button:focus-visible,input:focus-visible{outline:2px solid var(--primary-color);outline-offset:2px}
-.c{width:44px;height:44px;flex:none;border-radius:50%;border:2px solid var(--secondary-text-color);display:grid;place-items:center;padding:0}
-.c.cal{border-color:transparent;color:var(--primary-color)}
-.b{flex:1;min-width:0;text-align:left;padding:4px 0}
-.x{padding:2px 0 10px 56px;display:flex;flex-direction:column;gap:8px}.x p{margin:0;font-size:14px;line-height:1.4;white-space:pre-line;overflow-wrap:anywhere}.x .m{margin:0}
+.i{width:42px;height:42px;flex:none;border-radius:50%;display:grid;place-items:center;color:var(--u);background:color-mix(in srgb,var(--u) 20%,transparent);--mdc-icon-size:24px}
+.b{flex:1;min-width:0;display:flex;align-items:center;gap:12px;text-align:left;padding:0}
+.b>div{min-width:0}
+.n{font-size:17px;font-weight:600;line-height:1.25;overflow-wrap:break-word}.m{font-size:13px;color:var(--secondary-text-color)}.dm b{font-weight:700}.u1 .dm b,.u2 .dm b,.u3 .dm b{color:var(--u)}
+.d{display:none;font-size:14px;font-weight:700;color:var(--secondary-text-color);text-align:right;max-width:34%;flex:none}
+.u1 .d,.u2 .d,.u3 .d{color:var(--u)}
+.c{width:46px;height:46px;flex:none;border-radius:50%;border:2px solid var(--secondary-text-color);display:grid;place-items:center;padding:0;color:var(--secondary-text-color);--mdc-icon-size:26px}
+.u1 .c,.u2 .c,.u3 .c{border-color:var(--u);color:var(--u)}
+.x{padding:0 8px 10px 68px;display:flex;flex-direction:column;gap:8px}.x p{margin:0;font-size:15px;line-height:1.4;white-space:pre-line;overflow-wrap:anywhere}.x .m{margin:0}
 .x button{align-self:flex-start;min-height:40px;padding:0 16px;border-radius:99px;font-weight:600;background:var(--secondary-background-color)}
-.mic{width:44px;height:44px;flex:none;border-radius:10px;display:grid;place-items:center;padding:0;background:var(--secondary-background-color);color:var(--primary-color)}.n{font-size:16px;font-weight:500;overflow-wrap:anywhere}.m{font-size:13px;color:var(--secondary-text-color)}
-.d{font-size:13px;font-weight:500;color:var(--secondary-text-color);text-align:right;max-width:40%}.d.forfalt{color:var(--error-color)}
 .e{padding:12px 0;color:var(--secondary-text-color)}
-form{display:flex;gap:8px;margin:4px 0}
-input{flex:1;min-width:0;min-height:44px;box-sizing:border-box;padding:0 14px;font:inherit;font-size:16px;color:var(--primary-text-color);background:var(--secondary-background-color);border:0;border-radius:10px}
-.p{min-height:44px;padding:0 16px;border-radius:10px;font-weight:600;background:var(--primary-color);color:var(--text-primary-color,#fff)}
-.who{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px 0 10px 56px}
+.fri{display:flex;align-items:center;gap:12px;padding:14px 10px;font-size:17px;font-weight:600;color:var(--ok)}.fri ha-icon{--mdc-icon-size:30px}
+form{display:flex;gap:8px;margin:2px 0}
+input{flex:1;min-width:0;min-height:46px;box-sizing:border-box;padding:0 14px;font:inherit;font-size:16px;color:var(--primary-text-color);background:var(--secondary-background-color);border:0;border-radius:10px}
+.mic{width:46px;height:46px;flex:none;border-radius:10px;display:grid;place-items:center;padding:0;background:var(--secondary-background-color);color:var(--primary-color)}
+.p{min-height:46px;padding:0 16px;border-radius:10px;font-weight:600;background:var(--primary-color);color:var(--text-primary-color,#fff)}
+.who{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:4px 8px 10px 68px}
 .who button{min-height:44px;padding:0 18px;border-radius:99px;font-weight:600;background:var(--secondary-background-color)}
 .toast{display:flex;align-items:center;gap:12px;padding:8px 14px;border-radius:10px;background:var(--secondary-background-color);margin:4px 0}
-.toast span{flex:1}.toast button{min-height:36px;color:var(--primary-color);font-weight:700}`;
+.toast span{flex:1}.toast button{min-height:36px;color:var(--primary-color);font-weight:700}
+@container (min-width:520px) and (max-width:759px){.d{display:block}.dm{display:none}}
+@container (min-width:760px){.cols.two{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}h2{font-size:28px}.n{font-size:18px}.m{font-size:14px}}
+@container (min-width:960px){.d{display:block;font-size:15px}.dm{display:none}}`;
 
 class HuskCard extends HTMLElement {
   setConfig(c) {
@@ -111,6 +174,22 @@ class HuskCard extends HTMLElement {
     }));
   }
 
+  _row(t, g, users) {
+    const s = this._s;
+    const u = urgency(t, g, s.today);
+    const due = esc(dueText(t, g, s.today));
+    // På smale kort står fristen under tittelen, på brede til høyre.
+    const rest = [t.repeat_text, s.lists.filter((l) => l.shared).length > 1 && !this._c.list ? t.list : ''].filter(Boolean).map(esc).join(' · ');
+    const meta = (due ? `<span class="dm"><b>${due}</b>${rest ? ' · ' : ''}</span>` : '') + rest;
+    let h = `<div class="t u${u} ${this._busy === t.id ? 'busy' : ''}"><button class="b" data-open="${t.id}" aria-expanded="${this._open === t.id}"><span class="i"><ha-icon icon="${icon(t)}"></ha-icon></span><div><div class="n">${esc(t.title)}</div>${meta ? `<div class="m">${meta}</div>` : ''}</div></button><div class="d">${due}</div>${t.kind === 'event' ? '' : `<button class="c" data-done="${t.id}" aria-label="Marker som gjort: ${esc(t.title)}"><ha-icon icon="mdi:check"></ha-icon></button>`}</div>`;
+    if (this._open === t.id && this._who !== t.id) {
+      const last = t.last_done ? `Sist gjort ${day(t.last_done)}${t.last_done_by ? ' av ' + esc(t.last_done_by) : ''}` : '';
+      h += `<div class="x">${t.notes ? `<p>${esc(t.notes)}</p>` : ''}${last ? `<div class="m">${last}</div>` : ''}${!t.notes && !last ? '<div class="m">Ingen notater.</div>' : ''}${t.kind !== 'event' && t.rrule ? `<button data-skip="${t.id}">Hopp over denne gangen</button>` : ''}</div>`;
+    }
+    if (this._who === t.id) h += `<div class="who">Hvem gjorde det? ${users.map((x) => `<button data-by="${x.id}">${esc(x.name)}</button>`).join('')}<button data-cancel>Avbryt</button></div>`;
+    return h;
+  }
+
   _draw() {
     if (!this._c) return;
     if (!this.shadowRoot) {
@@ -121,35 +200,32 @@ class HuskCard extends HTMLElement {
     }
     const typing = this.shadowRoot.activeElement?.tagName === 'INPUT';
     const s = this._s, c = this._c;
-    let h = c.title ? `<h2>${esc(c.title)}</h2>` : '';
-    if (this._e) h += `<div class="e" role="alert">${esc(this._e)}</div>`;
-    if (c.add) h += `<form><input aria-label="Legg til" placeholder="Legg til, f.eks. «tannlegen 3. mars»" maxlength="300" autocomplete="off" value="${esc(this._text)}">${c.mic ? `<button type="button" class="mic" data-mic aria-label="Si det i stedet">${MIC}</button>` : ''}<button class="p">Legg til</button></form>`;
-    if (this._toast) h += `<div class="toast" role="status"><span>${esc(this._toast.msg)}</span>${this._toast.undo ? '<button data-undo>Angre</button>' : ''}</div>`;
+    let pills = '', body = '';
     if (s) {
       const privat = new Set(s.lists.filter((l) => !l.shared).map((l) => l.id));
       const tasks = s.tasks.filter((t) => (c.private || !privat.has(t.list_id)) && (!c.list || t.list === c.list));
       const users = s.users.filter((u) => !c.hide_users.includes(String(u.name).toLowerCase()));
-      let n = 0;
+      const now = [], later = [];
       for (const g of c.show) {
         // «Kommer» er de neste få fra «Senere», så skjermen aldri står tom.
         const items = g === 'neste' ? (c.show.includes('senere') ? [] : tasks.filter((t) => t.bucket === 'senere').slice(0, Math.max(0, Number(c.next) || 0))) : tasks.filter((t) => t.bucket === g);
         if (!items.length) continue;
-        if (g === 'neste' && !n) h += '<div class="e">Ingenting må gjøres akkurat nå.</div>';
-        n += items.length;
-        h += `<h3 class="${g}">${GROUPS[g]}</h3>`;
-        for (const t of items) {
-          const due = g === 'forfalt' && t.days_late > 0 ? `${t.days_late} ${t.days_late === 1 ? 'dag' : 'dager'} over` : g === 'idag' && t.due.length === 10 ? '' : cap(t.due_text);
-          h += `<div class="t ${this._busy === t.id ? 'busy' : ''}">${t.kind === 'event' ? '<span class="c cal"><ha-icon icon="mdi:calendar"></ha-icon></span>' : `<button class="c" data-done="${t.id}" aria-label="Marker som gjort: ${esc(t.title)}"></button>`}<button class="b" data-open="${t.id}" aria-expanded="${this._open === t.id}"><div class="n">${esc(t.title)}</div>${t.repeat_text ? `<div class="m">${esc(t.repeat_text)}</div>` : ''}</button><div class="d ${g}">${esc(due)}</div></div>`;
-          if (this._open === t.id && this._who !== t.id) {
-            const last = t.last_done ? `Sist gjort ${day(t.last_done)}${t.last_done_by ? ' av ' + esc(t.last_done_by) : ''}` : '';
-            h += `<div class="x">${t.notes ? `<p>${esc(t.notes)}</p>` : ''}${last ? `<div class="m">${last}</div>` : ''}${!t.notes && !last ? '<div class="m">Ingen notater.</div>' : ''}${t.kind !== 'event' && t.rrule ? `<button data-skip="${t.id}">Hopp over denne gangen</button>` : ''}</div>`;
-          }
-          if (this._who === t.id) h += `<div class="who">Hvem gjorde det? ${users.map((u) => `<button data-by="${u.id}">${esc(u.name)}</button>`).join('')}<button data-cancel>Avbryt</button></div>`;
-        }
+        (LATER.has(g) ? later : now).push(`<h3 class="${g}">${GROUPS[g]}</h3>` + items.map((t) => this._row(t, g, users)).join(''));
       }
-      if (!n) h += '<div class="e">Alt er gjort. Bra jobba!</div>';
-    } else if (!this._e) h += '<div class="e">Henter …</div>';
-    this.shadowRoot.innerHTML = `<style>${CSS}</style><ha-card>${h}</ha-card>`;
+      const count = (b) => tasks.filter((t) => t.bucket === b).length;
+      const over = count('forfalt'), today = count('idag');
+      if (over) pills += `<span class="pill" style="--u:var(--u3)"><ha-icon icon="mdi:alert-circle"></ha-icon>${over} over fristen</span>`;
+      if (today) pills += `<span class="pill" style="--u:var(--u2)"><ha-icon icon="mdi:calendar-today"></ha-icon>${today} i dag</span>`;
+      if (!over && !today) pills = '<span class="pill" style="--u:var(--ok)"><ha-icon icon="mdi:check-circle"></ha-icon>Alt i rute</span>';
+      const free = '<div class="fri"><ha-icon icon="mdi:check-circle-outline"></ha-icon>Ingenting må gjøres akkurat nå.</div>';
+      if (!now.length && !later.length) body = '<div class="fri"><ha-icon icon="mdi:check-circle-outline"></ha-icon>Alt er gjort. Bra jobba!</div>';
+      else body = `<div class="cols ${later.length ? 'two' : ''}"><div class="col">${now.join('') || free}</div>${later.length ? `<div class="col">${later.join('')}</div>` : ''}</div>`;
+    } else if (!this._e) body = '<div class="e">Henter …</div>';
+    let h = c.title || pills ? `<header>${c.title ? `<h2>${esc(c.title)}</h2>` : ''}${pills}</header>` : '';
+    if (this._e) h += `<div class="e" role="alert">${esc(this._e)}</div>`;
+    if (c.add) h += `<form><input aria-label="Legg til" placeholder="Legg til, f.eks. «tannlegen 3. mars»" maxlength="300" autocomplete="off" value="${esc(this._text)}">${c.mic ? `<button type="button" class="mic" data-mic aria-label="Si det i stedet">${MIC}</button>` : ''}<button class="p">Legg til</button></form>`;
+    if (this._toast) h += `<div class="toast" role="status"><span>${esc(this._toast.msg)}</span>${this._toast.undo ? '<button data-undo>Angre</button>' : ''}</div>`;
+    this.shadowRoot.innerHTML = `<style>${CSS}</style><ha-card>${h}${body}</ha-card>`;
     if (typing) { const i = this.shadowRoot.querySelector('input'); i?.focus(); i?.setSelectionRange(i.value.length, i.value.length); }
   }
   _click(ev) {
