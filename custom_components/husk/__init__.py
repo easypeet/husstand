@@ -22,6 +22,8 @@ from .const import ACTION_PREFIX, CARD_URL, CONF_TOKEN, CONF_URL, DOMAIN
 from .coordinator import HuskCoordinator, HuskEntry
 
 PLATFORMS = [Platform.CALENDAR, Platform.SENSOR, Platform.TODO]
+# Samtaleagenten er et tillegg. Feiler den, skal lister og kalender virke likevel.
+EXTRA_PLATFORMS = [Platform.CONVERSATION]
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
@@ -59,8 +61,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: HuskEntry) -> bool:
     coordinator = HuskCoordinator(hass, entry, api)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
+    await _async_register_users(hass, api)
     await voice.async_install_sentences(hass)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, EXTRA_PLATFORMS)
+        loaded = [*PLATFORMS, *EXTRA_PLATFORMS]
+    except Exception:  # noqa: BLE001 - et tillegg skal aldri ta ned resten
+        coordinator.logger.exception("Samtaleagenten kunne ikke startes. Resten av Husk virker som før")
+        loaded = PLATFORMS
+    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = loaded
 
     async def pressed(event: Event) -> None:
         """«Gjort»-knappen i et varsel på telefonen."""
@@ -78,9 +88,24 @@ async def async_setup_entry(hass: HomeAssistant, entry: HuskEntry) -> bool:
     return True
 
 
+async def _async_register_users(hass: HomeAssistant, api: HuskApi) -> None:
+    """Gjør alle i husstanden kjent for Husk, så de kan velges under «Hvem gjorde det?».
+
+    Husk oppretter en person første gang den hører fra dem. Uten dette mangler de som
+    ennå ikke har åpnet Husk selv.
+    """
+    for user in await hass.auth.async_get_users():
+        if user.system_generated or not user.is_active:
+            continue
+        try:
+            await api.call("GET", "rev", user_id=user.id)
+        except HuskError:
+            return
+
+
 async def async_unload_entry(hass: HomeAssistant, entry: HuskEntry) -> bool:
     """Koble fra."""
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    return await hass.config_entries.async_unload_platforms(entry, hass.data.get(DOMAIN, {}).pop(entry.entry_id, PLATFORMS))
 
 
 async def async_remove_entry(hass: HomeAssistant, entry: HuskEntry) -> None:
