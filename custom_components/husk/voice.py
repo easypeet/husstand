@@ -14,8 +14,11 @@ from homeassistant.core import Context, HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import intent
 
+from homeassistant.util import dt as dt_util
+
+from . import smart
 from .api import HuskError, user_of
-from .const import DOMAIN
+from .const import CONF_SMART, DOMAIN
 from .coordinator import HuskCoordinator
 
 _LOGGER = logging.getLogger(__name__)
@@ -44,7 +47,16 @@ async def async_add(hass: HomeAssistant, coordinator: HuskCoordinator, text: str
             context=context,
         )
         return f"{item} er lagt på handlelista."
-    r = await coordinator.act("POST", "quick", {"text": text}, user_of(context))
+    user = user_of(context)
+    body: dict = {"text": text}
+    if coordinator.config_entry.options.get(CONF_SMART, True) and smart.entity(hass):
+        # Først den raske tolkingen. Bare når den er usikker, spør vi språkmodellen.
+        dry = await coordinator.api.call("POST", "quick", {"text": text, "dry": True}, user_id=user)
+        if dry.get("unsure"):
+            hint = await smart.async_interpret(hass, text, dt_util.now().date(), dry.get("lists", []), context)
+            if hint:
+                body["hint"] = hint
+    r = await coordinator.act("POST", "quick", body, user)
     return r["speech"]
 
 

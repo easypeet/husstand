@@ -16,9 +16,9 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 from homeassistant.loader import async_get_integration
 
-from . import voice, websocket
+from . import patience, voice, websocket
 from .api import HuskApi, HuskError, user_of
-from .const import ACTION_PREFIX, CARD_URL, CONF_TOKEN, CONF_URL, DOMAIN
+from .const import ACTION_PREFIX, CARD_URL, CONF_PAUSE, CONF_TOKEN, CONF_URL, DEFAULT_PAUSE, DOMAIN
 from .coordinator import HuskCoordinator, HuskEntry
 
 PLATFORMS = [Platform.CALENDAR, Platform.SENSOR, Platform.TODO]
@@ -61,6 +61,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: HuskEntry) -> bool:
     coordinator = HuskCoordinator(hass, entry, api)
     await coordinator.async_config_entry_first_refresh()
     entry.runtime_data = coordinator
+    patience.async_apply(float(entry.options.get(CONF_PAUSE, DEFAULT_PAUSE)))
     await _async_register_users(hass, api)
     await voice.async_install_sentences(hass)
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -105,6 +106,7 @@ async def _async_register_users(hass: HomeAssistant, api: HuskApi) -> None:
 
 async def async_unload_entry(hass: HomeAssistant, entry: HuskEntry) -> bool:
     """Koble fra."""
+    patience.async_restore()
     return await hass.config_entries.async_unload_platforms(entry, hass.data.get(DOMAIN, {}).pop(entry.entry_id, PLATFORMS))
 
 

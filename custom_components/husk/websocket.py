@@ -73,6 +73,43 @@ async def ws_quick(hass: HomeAssistant, connection: websocket_api.ActiveConnecti
     await _reply(connection, msg, work())
 
 
+_DATE = vol.Any(None, vol.Match(r"^\d{4}-\d{2}-\d{2}(T\d{2}:\d{2})?$"))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "husk/update",
+        vol.Required("task_id"): int,
+        vol.Optional("title"): vol.All(str, vol.Length(min=1, max=200)),
+        vol.Optional("notes"): vol.All(str, vol.Length(max=2000)),
+        vol.Optional("due"): _DATE,
+        vol.Optional("start"): _DATE,
+        vol.Optional("list_id"): int,
+    }
+)
+@websocket_api.async_response
+async def ws_update(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Endre tittel, frist, notater eller liste."""
+    body = {k: msg[k] for k in ("title", "notes", "due", "start", "list_id") if k in msg}
+
+    async def work() -> Any:
+        return await _coordinator(hass).act("PATCH", f"tasks/{msg['task_id']}", body, connection.user.id)
+
+    await _reply(connection, msg, work())
+
+
+@websocket_api.websocket_command({vol.Required("type"): "husk/delete", vol.Required("task_id"): int})
+@websocket_api.async_response
+async def ws_delete(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    """Slett en oppgave for godt."""
+
+    async def work() -> Any:
+        await _coordinator(hass).act("DELETE", f"tasks/{msg['task_id']}", None, connection.user.id)
+        return {"ok": True}
+
+    await _reply(connection, msg, work())
+
+
 @websocket_api.websocket_command({vol.Required("type"): "husk/subscribe"})
 @callback
 def ws_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
@@ -96,5 +133,5 @@ def ws_subscribe(hass: HomeAssistant, connection: websocket_api.ActiveConnection
 @callback
 def async_register(hass: HomeAssistant) -> None:
     """Registrer kommandoene."""
-    for command in (ws_state, ws_act, ws_quick, ws_subscribe):
+    for command in (ws_state, ws_act, ws_quick, ws_update, ws_delete, ws_subscribe):
         websocket_api.async_register_command(hass, command)

@@ -111,6 +111,20 @@ fn some<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>
     Option::<String>::deserialize(d).map(|v| Some(v.filter(|s| !s.trim().is_empty())))
 }
 
+/// Tolking fra en språkmodell. Det som er gyldig, går foran den vanlige tolkingen.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+pub struct Hint {
+    pub title: Option<String>,
+    pub date: Option<String>,
+    pub time: Option<String>,
+    pub start: Option<String>,
+    pub repeat: Option<String>,
+    pub after_done: Option<bool>,
+    pub list: Option<String>,
+    pub kind: Option<String>,
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct ListIn {
@@ -813,13 +827,53 @@ impl Db {
 
     // ---- Tale og hurtigtekst ----
 
-    pub fn quick(&mut self, who: &Who, text: &str, list_id: Option<i64>, dry: bool, now: NaiveDateTime) -> Res<Value> {
+    pub fn quick(&mut self, who: &Who, text: &str, list_id: Option<i64>, dry: bool, hint: Option<Hint>, now: NaiveDateTime) -> Res<Value> {
         if text.chars().count() > 300 {
             return bad("Teksten er for lang");
         }
-        let lists = self.lists(who)?;
+        let mut lists = self.lists(who)?;
+        let seen = lists.len();
+        // Hver persons egen liste kan nevnes ved navn, «på Julies liste», også av de andre i huset.
+        let mut owners: Vec<i64> = Vec::new();
+        {
+            let mut q = self.c.prepare(
+                "SELECT l.id,l.name,l.color,u.id,u.name FROM lists l JOIN users u ON u.id=l.owner_id
+                 WHERE l.id=(SELECT min(id) FROM lists WHERE owner_id=u.id) ORDER BY u.id",
+            )?;
+            let rows = q.query_map([], |r| {
+                Ok((
+                    List { id: r.get(0)?, name: format!("{} sin liste", r.get::<_, String>(4)?), owner_id: Some(r.get(3)?), shared: false, color: r.get(2)?, open: 0 },
+                    r.get::<_, i64>(3)?,
+                ))
+            })?;
+            for row in rows {
+                let (l, u) = row?;
+                owners.push(u);
+                lists.push(l);
+            }
+        }
         let names: Vec<String> = lists.iter().map(|l| l.name.clone()).collect();
-        let p = parse::parse(text, now.date(), &names);
+        let mut p = parse::parse(text, now.date(), &names);
+        if let Some(h) = hint {
+            apply_hint(&mut p, h, now.date(), &names);
+        }
+        // En annens liste: lagres som om eieren la den inn, men med deg som forfatter.
+        if who.user.is_none() && p.list.is_some_and(|i| i >= seen) {
+            p.list = None;
+        }
+        let owner = p.list.filter(|&i| i >= seen).map(|i| owners[i - seen]);
+        let other = owner.filter(|&u| Some(u) != who.user);
+        if owner.is_some() && other.is_none() {
+            // «min liste» sagt med navnet ditt
+            p.list = lists[..seen].iter().position(|l| l.owner_id == who.user && who.user.is_some());
+        }
+        let lists = lists;
+        // Ingen liste nevnt: vedlikehold går til «Huset» og hagearbeid til «Hage», om de listene finnes.
+        if p.list.is_none() && list_id.is_none() {
+            if let Some(name) = topic(&p.title) {
+                p.list = lists[..seen].iter().position(|l| l.shared && l.name.eq_ignore_ascii_case(name));
+            }
+        }
         let list = p
             .list
             .map(|i| &lists[i])
@@ -837,17 +891,18 @@ impl Db {
             .map(|r| recur::describe_window(&r, p.after_completion, p.start, p.due))
             .unwrap_or_default();
         if dry {
-            return Ok(json!({"title": p.title, "when": when, "repeat": repeat, "list": list.name, "kind": if p.event {"event"} else {"task"}}));
+            return Ok(json!({"title": p.title, "when": when, "repeat": repeat, "list": list.name, "kind": if p.event {"event"} else {"task"}, "unsure": p.unsure, "lists": names}));
         }
         if p.title.is_empty() {
-            return bad("Jeg fikk ikke med meg hva oppgaven er");
+            return bad("Jeg fikk ikke med meg hva som skal gjøres. Si det gjerne på nytt");
         }
         let due = p.due.map(|d| match p.time {
             Some(c) => d.and_time(c).format("%Y-%m-%dT%H:%M").to_string(),
             None => d.to_string(),
         });
+        let as_owner = Who { user: other };
         let t = self.save_task(
-            who,
+            if other.is_some() { &as_owner } else { who },
             None,
             TaskIn {
                 list_id: Some(list.id),
@@ -861,6 +916,9 @@ impl Db {
             },
             now,
         )?;
+        if other.is_some() {
+            self.c.execute("UPDATE tasks SET created_by=? WHERE id=?", params![who.user, t.id])?;
+        }
         let mut say = format!("Lagt til {}", t.title);
         if !when.is_empty() {
             say += &format!(", {}", speak_date(&when));
@@ -868,7 +926,9 @@ impl Db {
         if !repeat.is_empty() {
             say += &format!(", {}", speak_date(&repeat.to_lowercase()));
         }
-        if list.name != "Felles" {
+        if let Some(n) = list.name.strip_suffix(" sin liste").filter(|_| other.is_some()) {
+            say += &format!(", på lista til {n}");
+        } else if list.name != "Felles" {
             say += &format!(", på lista {}", list.name);
         }
         Ok(json!({"speech": say + ".", "task": t}))
@@ -960,6 +1020,69 @@ impl Db {
     }
 }
 
+/// Hvilken felles liste en oppgave hører hjemme på, ut fra ordene i tittelen.
+fn topic(title: &str) -> Option<&'static str> {
+    const HAGE: &[&str] = &[
+        "hage", "plen", "gress", "beskjær", "gjødsl", "rose", "hekk", "bed", "løv", "ugress", "frukttre", "epletre",
+        "pæretre", "plomme", "morell", "kirsebær", "rips", "bjørnebær", "solbær", "busk", "kompost", "frø",
+        "drivhus", "plenklipper", "robotklipper", "tulipan", "løk i bedet",
+    ];
+    const HUSET: &[&str] = &[
+        "filter", "takrenne", "nedløp", "røykvarsler", "brannslukk", "varmepumpe", "avfukter", "sluk", "ventilasjon",
+        "pipe", "piper", "feier", "taket", "takstein", "kjeller", "loft", "jordfeil", "sikringsskap", "varmtvann",
+        "bereder", "vannlås", "utekran", "kran", "fuge", "silikon", "male", "maling", "beis", "vegg", "kledning",
+        "vindu", "dør", "panel", "radon", "fukt", "lekkasje", "vannmåler", "elbilladder", "huset", "hus ",
+    ];
+    let t = format!("{} ", title.to_lowercase());
+    let has = |words: &[&str]| words.iter().any(|w| t.contains(w));
+    if has(HAGE) {
+        Some("Hage")
+    } else if has(HUSET) {
+        Some("Huset")
+    } else {
+        None
+    }
+}
+
+fn apply_hint(p: &mut parse::Parsed, h: Hint, today: NaiveDate, lists: &[String]) {
+    let ok_date = |s: &Option<String>| {
+        s.as_deref()
+            .and_then(|d| d.trim().get(..10)?.parse::<NaiveDate>().ok())
+            .filter(|d| *d >= today - Duration::days(1) && *d <= today + Duration::days(5 * 366))
+    };
+    if let Some(t) = h.title.as_deref().map(str::trim).filter(|t| !t.is_empty() && t.chars().count() <= 200) {
+        let mut c = t.chars();
+        p.title = c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default();
+    }
+    if let Some(d) = ok_date(&h.date) {
+        p.due = Some(d);
+        p.time = h.time.as_deref().and_then(|t| NaiveTime::parse_from_str(t.trim(), "%H:%M").ok());
+        p.start = ok_date(&h.start).filter(|s| *s < d && p.time.is_none());
+    }
+    if let Some(r) = h.repeat.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+        if let (Ok(rule), Some(due)) = (Rule::parse(r), p.due.or(Some(today))) {
+            let after = h.after_done.unwrap_or(false);
+            let rule = if after { rule } else { rule.anchored(due) };
+            if after || rule.next_after(due, due).is_some() {
+                p.rrule = Some(rule.to_rrule());
+                p.after_completion = after;
+                p.due = Some(due);
+            }
+        }
+    } else if h.date.is_some() {
+        p.rrule = None;
+        p.after_completion = false;
+    }
+    if let Some(l) = h.list.as_deref().map(|l| l.trim().to_lowercase()) {
+        if let Some(i) = lists.iter().position(|x| x.to_lowercase() == l) {
+            p.list = Some(i);
+        }
+    }
+    if let Some(k) = h.kind.as_deref() {
+        p.event = k == "event" && p.due.is_some();
+    }
+}
+
 fn speak_date(s: &str) -> String {
     s.replace("kl.", "klokka").replace('–', " til ").replace(" · ", " ")
 }
@@ -981,7 +1104,7 @@ mod tests {
     #[test]
     fn avhuking_historikk_og_angring() {
         let (mut d, p, j, _) = setup();
-        let t = d.quick(&p, "vanne plantene hver onsdag", None, false, at(T)).unwrap();
+        let t = d.quick(&p, "vanne plantene hver onsdag", None, false, None, at(T)).unwrap();
         let id = t["task"]["id"].as_i64().unwrap();
         let x = d.complete(&j, id, "done", None, at("2026-12-16 09:00")).unwrap();
         assert_eq!((x.due.as_deref(), x.last_done_by.as_deref(), x.status.as_str()), (Some("2026-12-23"), Some("Julie"), "open"));
@@ -992,6 +1115,41 @@ mod tests {
         let z = d.undo(&p, id, at("2026-12-16 09:01")).unwrap();
         assert_eq!(z.due.as_deref(), Some("2026-12-16"));
         assert!(d.history(&p, 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn huset_og_hagen_faar_sine_lister() {
+        let (mut d, p, _, _) = setup();
+        for n in ["Hage", "Huset"] {
+            d.save_list(&p, None, ListIn { name: Some(n.into()), shared: Some(true), ..Default::default() }).unwrap();
+        }
+        for (s, l) in [
+            ("rense takrennene i oktober", "Huset"),
+            ("bytte filter i ventilasjonen", "Huset"),
+            ("male vinduene i juni", "Huset"),
+            ("beskjære rosene i mars", "Hage"),
+            ("bestille Norgespris i januar", "Felles"),
+            ("rense sluk på lista felles", "Felles"),
+        ] {
+            let r = d.quick(&p, s, None, false, None, at(T)).unwrap();
+            assert_eq!(r["task"]["list"].as_str(), Some(l), "{s}");
+        }
+    }
+
+    #[test]
+    fn legge_paa_en_annens_liste() {
+        let (mut d, p, j, sys) = setup();
+        let r = d.quick(&p, "legg til fylle bsu konto i januar i julie sin liste", None, false, None, at(T)).unwrap();
+        assert_eq!(r["speech"].as_str().unwrap(), "Lagt til Fylle bsu konto, i januar 2027, på lista til Julie.");
+        let id = r["task"]["id"].as_i64().unwrap();
+        assert!(d.task(&j, id, at(T)).is_ok());
+        assert!(d.task(&p, id, at(T)).is_err());
+        let r = d.quick(&p, "kjøpe gave på lista mi", None, false, None, at(T)).unwrap();
+        assert!(d.task(&p, r["task"]["id"].as_i64().unwrap(), at(T)).is_ok());
+        let r = d.quick(&p, "kjøpe blomster på Petters liste", None, false, None, at(T)).unwrap();
+        assert_eq!(r["task"]["list"].as_str(), Some("Min liste"));
+        // Uten innlogget bruker kan ingen legge på private lister.
+        assert!(d.quick(&sys, "noe på Julies liste", None, false, None, at(T)).is_ok_and(|r| r["task"]["list"] != "Min liste"));
     }
 
     #[test]
@@ -1016,7 +1174,7 @@ mod tests {
     #[test]
     fn forfalt_og_grupper() {
         let (mut d, p, _, _) = setup();
-        let add = |d: &mut Db, s: &str| d.quick(&p, s, None, false, at("2026-12-07 12:00")).unwrap();
+        let add = |d: &mut Db, s: &str| d.quick(&p, s, None, false, None, at("2026-12-07 12:00")).unwrap();
         for s in ["a den 14.", "b den 15.", "c den 18.", "d i desember", "e i juni", "f", "g 15.12. kl 11", "h 15.12. kl 13"] {
             add(&mut d, s);
         }
@@ -1029,8 +1187,8 @@ mod tests {
     #[test]
     fn avtaler_passerer_uten_a_mase() {
         let (mut d, p, _, _) = setup();
-        d.quick(&p, "tannlegen i dag kl 10", None, false, at("2026-12-15 08:00")).unwrap();
-        d.quick(&p, "trening hver tirsdag kl 10", None, false, at("2026-12-14 08:00")).unwrap();
+        d.quick(&p, "tannlegen i dag kl 10", None, false, None, at("2026-12-15 08:00")).unwrap();
+        d.quick(&p, "trening hver tirsdag kl 10", None, false, None, at("2026-12-14 08:00")).unwrap();
         let s = d.state(&p, at("2026-12-15 10:30")).unwrap();
         assert_eq!(s["tasks"].as_array().unwrap().len(), 2);
         let s = d.state(&p, at("2026-12-15 11:05")).unwrap();
@@ -1046,24 +1204,32 @@ mod tests {
     #[test]
     fn tale() {
         let (mut d, p, _, _) = setup();
-        let r = d.quick(&p, "tannlegen 3. mars klokka 14", None, false, at(T)).unwrap();
+        let r = d.quick(&p, "tannlegen 3. mars klokka 14", None, false, None, at(T)).unwrap();
         assert_eq!(r["speech"], "Lagt til Tannlegen, 3. mars klokka 14:00.");
-        d.quick(&p, "vanne plantene 7 dager etter forrige vanning", None, false, at(T)).unwrap();
+        d.quick(&p, "vanne plantene 7 dager etter forrige vanning", None, false, None, at(T)).unwrap();
         let r = d.done_by_text(&p, "jeg har vannet plantene", at("2026-12-20 12:00")).unwrap();
         assert_eq!(r["speech"], "Fint, Vanne plantene er gjort. Neste gang er 27. desember.");
-        d.quick(&p, "vaske bilen", None, false, at(T)).unwrap();
-        d.quick(&p, "vaske badet", None, false, at(T)).unwrap();
+        d.quick(&p, "vaske bilen", None, false, None, at(T)).unwrap();
+        d.quick(&p, "vaske badet", None, false, None, at(T)).unwrap();
         let r = d.done_by_text(&p, "vasket", at(T)).unwrap();
         assert_eq!(r["ok"], false);
         assert!(r["speech"].as_str().unwrap().contains("eller"));
         assert_eq!(d.done_by_text(&p, "spist middag", at(T)).unwrap()["ok"], false);
         assert!(d.agenda(&p, "idag", at(T)).unwrap()["speech"].as_str().unwrap().contains("Ingenting"));
+        // Språkmodellen retter det vanlige tolkingen bommet på, men ugyldige verdier ignoreres.
+        let h = Hint { title: Some("rydde garasjen".into()), date: Some("2027-01-12".into()), start: Some("2027-01-05".into()), list: Some("hage".into()), ..Default::default() };
+        let r = d.quick(&p, "rydde garasjen tre uker før påske", None, false, Some(h), at(T)).unwrap();
+        assert_eq!((r["task"]["title"].as_str(), r["task"]["due"].as_str(), r["task"]["start"].as_str(), r["task"]["list"].as_str()), (Some("Rydde garasjen"), Some("2027-01-12"), Some("2027-01-05"), Some("Hage")));
+        let h = Hint { date: Some("1999-01-01".into()), repeat: Some("FREQ=HOURLY".into()), ..Default::default() };
+        let r = d.quick(&p, "kjøpe melk i morgen", None, false, Some(h), at(T)).unwrap();
+        assert_eq!((r["task"]["due"].as_str(), r["task"]["rrule"].as_str()), (Some("2026-12-16"), None));
+        assert!(d.quick(&p, "at hver mandag", None, false, None, at(T)).is_err());
     }
 
     #[test]
     fn ny_frist_flytter_regelen() {
         let (mut d, p, _, _) = setup();
-        let t = d.quick(&p, "støvsuge hver onsdag", None, false, at(T)).unwrap();
+        let t = d.quick(&p, "støvsuge hver onsdag", None, false, None, at(T)).unwrap();
         let id = t["task"]["id"].as_i64().unwrap();
         let t = d.save_task(&p, Some(id), TaskIn { due: Some(Some("2026-12-17".into())), ..Default::default() }, at(T)).unwrap();
         assert_eq!(t.rrule.as_deref(), Some("FREQ=WEEKLY;BYDAY=TH"));
@@ -1076,8 +1242,8 @@ mod tests {
     #[test]
     fn kalender_folder_ut() {
         let (mut d, p, _, _) = setup();
-        d.quick(&p, "vanne hver onsdag", None, false, at(T)).unwrap();
-        d.quick(&p, "male huset i juni", None, false, at(T)).unwrap();
+        d.quick(&p, "vanne hver onsdag", None, false, None, at(T)).unwrap();
+        d.quick(&p, "male huset i juni", None, false, None, at(T)).unwrap();
         let v = d.calendar(&p, "2026-12-01".parse().unwrap(), "2027-01-01".parse().unwrap(), at(T)).unwrap();
         assert_eq!(v.len(), 3);
         let v = d.calendar(&p, "2027-06-10".parse().unwrap(), "2027-06-11".parse().unwrap(), at(T)).unwrap();

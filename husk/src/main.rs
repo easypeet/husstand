@@ -213,9 +213,11 @@ struct QuickIn {
     list_id: Option<i64>,
     #[serde(default)]
     dry: bool,
+    #[serde(default)]
+    hint: Option<db::Hint>,
 }
 async fn quick(State(s): State<App>, Auth(w): Auth, Json(i): Json<QuickIn>) -> Out {
-    ok(s.db().quick(&w, &i.text, i.list_id, i.dry, now())?)
+    ok(s.db().quick(&w, &i.text, i.list_id, i.dry, i.hint, now())?)
 }
 async fn voice_done(State(s): State<App>, Auth(w): Auth, Json(i): Json<QuickIn>) -> Out {
     ok(s.db().done_by_text(&w, &i.text, now())?)

@@ -66,5 +66,21 @@
         }
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Tale",
+        "description": "Innstillinger for når du snakker til Husk.",
+        "data": {
+          "pause": "Pause før Assist slutter å lytte",
+          "smart": "Bruk en språkmodell når noe er uklart"
+        },
+        "data_description": {
+          "pause": "Home Assistant stopper vanligvis etter 0,7 sekunder stillhet. Dette gjelder alle taleassistenter som bruker Home Assistant Cloud eller annen talegjenkjenning uten egen pausedeteksjon.",
+          "smart": "Bruker AI Task-entiteten, for eksempel Home Assistant Cloud. Bare setninger den vanlige tolkingen er usikker på, blir sendt."
+        }
+      }
+    }
   }
 }

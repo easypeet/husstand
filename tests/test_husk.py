@@ -212,3 +212,103 @@ async def test_alle_i_husstanden_kan_velges(hass, hass_admin_user, hass_read_onl
     await hass.async_block_till_done()
     s = await entry.runtime_data.api.call("GET", "state")
     assert {"Petter", "Julie"} <= {u["name"] for u in s["users"]}
+
+
+async def test_endre_og_slette_fra_kortet(hass, entry, hass_ws_client, hass_admin_user):
+    ws = await hass_ws_client(hass)
+
+    async def call(**m):
+        await ws.send_json_auto_id(m)
+        while True:
+            r = await ws.receive_json()
+            if r["type"] == "result":
+                return r
+
+    tid = (await call(type="husk/quick", text="rydde boden i dag"))["result"]["task"]["id"]
+    s = (await call(type="husk/state"))["result"]
+    mine = next(x["id"] for x in s["lists"] if not x["shared"])
+    r = await call(type="husk/update", task_id=tid, title="Rydde garasjen", due="2027-01-20T18:30", start="2027-01-10", notes="Ta med henger", list_id=mine)
+    assert r["success"], r
+    t = r["result"]
+    assert (t["title"], t["due"], t["start"], t["notes"], t["list_id"]) == ("Rydde garasjen", "2027-01-20T18:30", "2027-01-10", "Ta med henger", mine)
+    r = await call(type="husk/update", task_id=tid, start="2027-02-01")
+    assert not r["success"]
+    assert (await call(type="husk/update", task_id=tid, due="i morgen"))["error"]["code"] == "invalid_format"
+    assert (await call(type="husk/delete", task_id=tid))["result"] == {"ok": True}
+    assert (await call(type="husk/state"))["result"]["tasks"] == []
+    assert (await call(type="husk/delete", task_id=tid))["error"]["message"] == "Fant ikke oppgaven"
+
+
+async def test_sprakmodell_hjelper_naar_det_er_uklart(hass, entry, hass_admin_user, monkeypatch):
+    from homeassistant.components import ai_task
+
+    from custom_components.husk import smart
+
+    asked = []
+
+    class Result:
+        data = {"title": "rydde garasjen", "date": "2027-01-31", "start": "2027-01-24", "time": "", "repeat": "", "after_done": False, "list": "", "kind": "task"}
+
+    async def generate(hass, **kw):
+        asked.append(kw)
+        return Result()
+
+    monkeypatch.setattr(smart, "entity", lambda hass: "ai_task.cloud")
+    monkeypatch.setattr(ai_task, "async_generate_data", generate)
+    ctx = Context(user_id=hass_admin_user.id)
+
+    async def ask(text):
+        r = await conversation.async_converse(hass, text, None, ctx, language="nb", agent_id="conversation.husk")
+        return r.response.speech["plain"]["speech"]
+
+    # Forstått uten hjelp: ingen spørsmål til språkmodellen.
+    assert (await ask("legg til tømme postkassen i morgen")).startswith("Lagt til Tømme postkassen")
+    assert asked == []
+    # Uklart: språkmodellen tolker, og svaret brukes.
+    assert (await ask("rydde garasjen siste uka i januar")).startswith("Lagt til Rydde garasjen")
+    assert "siste uka i januar" in asked[0]["instructions"]
+    t = next(i for i in await items(hass) if i["summary"] == "Rydde garasjen")
+    assert t["due"] == "2027-01-31"
+    # Svarer den ikke, brukes den vanlige tolkingen.
+
+    async def broken(hass, **kw):
+        raise TimeoutError
+
+    monkeypatch.setattr(ai_task, "async_generate_data", broken)
+    assert (await ask("male gjerdet tre uker før påske")).startswith("Lagt til")
+    # Kan slås av.
+    hass.config_entries.async_update_entry(entry, options={"pause": 1.5, "smart": False})
+    await hass.async_block_till_done()
+    asked.clear()
+    monkeypatch.setattr(ai_task, "async_generate_data", generate)
+    await ask("vaske bilen siste uka i mars")
+    assert asked == []
+
+
+async def test_lengre_pause_for_tale(hass, entry):
+    from homeassistant.components.assist_pipeline import default_pipeline as dp, vad
+
+    seg = dp.VoiceCommandSegmenter(silence_seconds=0.7)
+    assert seg.silence_seconds == 1.5
+    assert seg._silence_seconds_left == 1.5
+    r = await hass.config_entries.options.async_init(entry.entry_id)
+    r = await hass.config_entries.options.async_configure(r["flow_id"], {"pause": 2.2, "smart": True})
+    await hass.async_block_till_done()
+    assert dp.VoiceCommandSegmenter(silence_seconds=0.7).silence_seconds == 2.2
+    await hass.config_entries.async_unload(entry.entry_id)
+    assert dp.VoiceCommandSegmenter is vad.VoiceCommandSegmenter
+
+
+async def test_lagt_paa_julies_liste(hass, hass_admin_user, hass_read_only_user, entry):
+    hass_admin_user.name = "Petter"
+    hass_read_only_user.name = "Julie"
+    await hass.config_entries.async_reload(entry.entry_id)
+    await hass.async_block_till_done()
+    r = await conversation.async_converse(
+        hass, "legg til fylle bsu konto i januar i Julie sin liste", None, Context(user_id=hass_admin_user.id), language="nb", agent_id="conversation.husk"
+    )
+    assert r.response.speech["plain"]["speech"].endswith("på lista til Julie.")
+    julie = await entry.runtime_data.api.call("GET", "state", user_id=hass_read_only_user.id)
+    assert [t["title"] for t in julie["tasks"]] == ["Fylle bsu konto"]
+    petter = await entry.runtime_data.api.call("GET", "state", user_id=hass_admin_user.id)
+    assert petter["tasks"] == []

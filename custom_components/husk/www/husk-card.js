@@ -81,6 +81,16 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--primary-color);
 .u1 .c,.u2 .c,.u3 .c{border-color:var(--u);color:var(--u)}
 .x{padding:0 8px 10px 68px;display:flex;flex-direction:column;gap:8px}.x p{margin:0;font-size:15px;line-height:1.4;white-space:pre-line;overflow-wrap:anywhere}.x .m{margin:0}
 .x button{align-self:flex-start;min-height:40px;padding:0 16px;border-radius:99px;font-weight:600;background:var(--secondary-background-color)}
+.acts{display:flex;flex-wrap:wrap;gap:8px}.x .acts button{align-self:auto}
+.x button.del{color:var(--u3)}.x button.danger{background:var(--u3);color:#fff}
+.ask{display:flex;flex-direction:column;gap:8px;font-weight:600}
+form.ed{flex-direction:column;gap:10px;padding:4px 8px 12px 68px;margin:0}
+form.ed label{display:flex;flex-direction:column;gap:4px;font-size:13px;font-weight:600;color:var(--secondary-text-color)}
+form.ed .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+form.ed input,form.ed select,form.ed textarea{flex:none;width:100%;min-height:46px;box-sizing:border-box;padding:0 12px;font:inherit;font-size:16px;color:var(--primary-text-color);background:var(--secondary-background-color);border:0;border-radius:10px}
+form.ed textarea{padding:10px 12px;min-height:80px;resize:vertical}
+form.ed .acts button:not(.p){min-height:46px;padding:0 16px;border-radius:10px;font-weight:600;background:var(--secondary-background-color)}
+form.ed .err{color:var(--u3);font-weight:600}
 .e{padding:12px 0;color:var(--secondary-text-color)}
 .fri{display:flex;align-items:center;gap:12px;padding:14px 10px;font-size:17px;font-weight:600;color:var(--ok)}.fri ha-icon{--mdc-icon-size:30px}
 form{display:flex;gap:8px;margin:2px 0}
@@ -174,6 +184,56 @@ class HuskCard extends HTMLElement {
     }));
   }
 
+  _startEdit(t) {
+    const [due, time] = (t.due || '').split('T');
+    this._edit = { id: t.id, title: t.title, due: due || '', time: (time || '').slice(0, 5), start: t.start || '', notes: t.notes || '', list_id: String(t.list_id), err: '' };
+    this._del = null;
+    this._draw();
+    this.shadowRoot.querySelector('form.ed input[name=title]')?.focus();
+  }
+  _form(t) {
+    const e = this._edit;
+    const lists = this._s.lists.map((l) => `<option value="${l.id}" ${String(l.id) === e.list_id ? 'selected' : ''}>${esc(l.name)}${l.shared ? '' : ' (privat)'}</option>`).join('');
+    const v = (k) => `name="${k}" value="${esc(e[k])}"`;
+    return `<form class="ed" data-form="${t.id}" aria-label="Endre ${esc(t.title)}">
+      <label>Hva<input ${v('title')} maxlength="200" required autocomplete="off"></label>
+      <div class="two"><label>${t.kind === 'event' ? 'Dato' : 'Frist'}<input type="date" ${v('due')}></label><label>Klokka<input type="time" ${v('time')}></label></div>
+      ${t.kind === 'event' ? '' : `<label>Kan gjøres fra<input type="date" ${v('start')}></label>`}
+      <label>Liste<select name="list_id">${lists}</select></label>
+      <label>Notater<textarea name="notes" rows="3" maxlength="2000">${esc(e.notes)}</textarea></label>
+      ${e.err ? `<div class="err" role="alert">${esc(e.err)}</div>` : ''}
+      <div class="acts"><button class="p" type="submit">Lagre</button><button type="button" data-ecancel>Avbryt</button></div>
+    </form>`;
+  }
+  async _save() {
+    const e = this._edit;
+    if (!e || this._busy) return;
+    if (!e.title.trim()) { e.err = 'Skriv hva som skal gjøres.'; this._draw(); return; }
+    if (e.time && !e.due) { e.err = 'Velg en dato for klokkeslettet.'; this._draw(); return; }
+    if (e.start && e.due && e.start > e.due) { e.err = '«Kan gjøres fra» må være før fristen.'; this._draw(); return; }
+    this._busy = e.id; this._draw();
+    try {
+      await this._h.callWS({
+        type: 'husk/update', task_id: e.id, title: e.title.trim(), notes: e.notes,
+        due: e.due ? (e.time ? `${e.due}T${e.time}` : e.due) : null,
+        start: e.start && e.due ? e.start : null, list_id: Number(e.list_id),
+      });
+      this._edit = null; this._say('Lagret.');
+    } catch (err) { e.err = err.message || 'Kunne ikke lagre.'; }
+    this._busy = null;
+    await this._load();
+  }
+  async _delete(id) {
+    const t = this._s.tasks.find((x) => x.id === id);
+    this._busy = id; this._del = null; this._draw();
+    try {
+      await this._h.callWS({ type: 'husk/delete', task_id: id });
+      this._open = null; this._say(`«${t?.title ?? 'Oppgaven'}» er slettet.`);
+    } catch (err) { this._say(err.message || 'Kunne ikke slette.'); }
+    this._busy = null;
+    await this._load();
+  }
+
   _row(t, g, users) {
     const s = this._s;
     const u = urgency(t, g, s.today);
@@ -184,7 +244,11 @@ class HuskCard extends HTMLElement {
     let h = `<div class="t u${u} ${this._busy === t.id ? 'busy' : ''}"><button class="b" data-open="${t.id}" aria-expanded="${this._open === t.id}"><span class="i"><ha-icon icon="${icon(t)}"></ha-icon></span><div><div class="n">${esc(t.title)}</div>${meta ? `<div class="m">${meta}</div>` : ''}</div></button><div class="d">${due}</div>${t.kind === 'event' ? '' : `<button class="c" data-done="${t.id}" aria-label="Marker som gjort: ${esc(t.title)}"><ha-icon icon="mdi:check"></ha-icon></button>`}</div>`;
     if (this._open === t.id && this._who !== t.id) {
       const last = t.last_done ? `Sist gjort ${day(t.last_done)}${t.last_done_by ? ' av ' + esc(t.last_done_by) : ''}` : '';
-      h += `<div class="x">${t.notes ? `<p>${esc(t.notes)}</p>` : ''}${last ? `<div class="m">${last}</div>` : ''}${!t.notes && !last ? '<div class="m">Ingen notater.</div>' : ''}${t.kind !== 'event' && t.rrule ? `<button data-skip="${t.id}">Hopp over denne gangen</button>` : ''}</div>`;
+      if (this._edit?.id === t.id) return h + this._form(t);
+      const ask = this._del === t.id
+        ? `<div class="ask" role="alert"><span>Slette «${esc(t.title)}» for godt? Det kan ikke angres.</span><div class="acts"><button class="danger" data-delyes="${t.id}">Ja, slett</button><button data-delno>Avbryt</button></div></div>`
+        : `<div class="acts">${t.kind !== 'event' && t.rrule ? `<button data-skip="${t.id}">Hopp over denne gangen</button>` : ''}<button data-edit="${t.id}"><ha-icon icon="mdi:pencil" style="--mdc-icon-size:18px"></ha-icon> Endre</button><button class="del" data-del="${t.id}"><ha-icon icon="mdi:delete-outline" style="--mdc-icon-size:18px"></ha-icon> Slett</button></div>`;
+      h += `<div class="x">${t.notes ? `<p>${esc(t.notes)}</p>` : ''}${last ? `<div class="m">${last}</div>` : ''}${!t.notes && !last ? '<div class="m">Ingen notater.</div>' : ''}${ask}</div>`;
     }
     if (this._who === t.id) h += `<div class="who">Hvem gjorde det? ${users.map((x) => `<button data-by="${x.id}">${esc(x.name)}</button>`).join('')}<button data-cancel>Avbryt</button></div>`;
     return h;
@@ -195,10 +259,16 @@ class HuskCard extends HTMLElement {
     if (!this.shadowRoot) {
       const r = this.attachShadow({ mode: 'open' });
       r.addEventListener('click', (ev) => this._click(ev));
-      r.addEventListener('submit', (ev) => { ev.preventDefault(); this._add(this._text || ''); });
-      r.addEventListener('input', (ev) => { this._text = ev.target.value; });
+      r.addEventListener('submit', (ev) => { ev.preventDefault(); if (ev.target.dataset.form) this._save(); else this._add(this._text || ''); });
+      r.addEventListener('input', (ev) => {
+        if (ev.target.closest('form.ed')) { if (this._edit) this._edit[ev.target.name] = ev.target.value; } else this._text = ev.target.value;
+      });
+      r.addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && this._edit) { this._edit = null; this._draw(); } });
     }
-    const typing = this.shadowRoot.activeElement?.tagName === 'INPUT';
+    const a = this.shadowRoot.activeElement;
+    const typing = a?.tagName === 'INPUT' && !a.closest('form.ed');
+    const field = a?.closest?.('form.ed') ? a.name : null;
+    const sel = field && 'selectionStart' in a ? [a.selectionStart, a.selectionEnd] : null;
     const s = this._s, c = this._c;
     let pills = '', body = '';
     if (s) {
@@ -226,7 +296,12 @@ class HuskCard extends HTMLElement {
     if (c.add) h += `<form><input aria-label="Legg til" placeholder="Legg til, f.eks. «tannlegen 3. mars»" maxlength="300" autocomplete="off" value="${esc(this._text)}">${c.mic ? `<button type="button" class="mic" data-mic aria-label="Si det i stedet">${MIC}</button>` : ''}<button class="p">Legg til</button></form>`;
     if (this._toast) h += `<div class="toast" role="status"><span>${esc(this._toast.msg)}</span>${this._toast.undo ? '<button data-undo>Angre</button>' : ''}</div>`;
     this.shadowRoot.innerHTML = `<style>${CSS}</style><ha-card>${h}${body}</ha-card>`;
-    if (typing) { const i = this.shadowRoot.querySelector('input'); i?.focus(); i?.setSelectionRange(i.value.length, i.value.length); }
+    if (typing) { const i = this.shadowRoot.querySelector('form:not(.ed) input'); i?.focus(); i?.setSelectionRange(i.value.length, i.value.length); }
+    if (field) {
+      const f = this.shadowRoot.querySelector(`form.ed [name="${field}"]`);
+      f?.focus();
+      try { if (sel && sel[0] != null) f.setSelectionRange(sel[0], sel[1]); } catch { /* dato og klokke har ingen markering */ }
+    }
   }
   _click(ev) {
     const b = ev.target.closest?.('button');
@@ -238,11 +313,16 @@ class HuskCard extends HTMLElement {
       const many = this._s.users.filter((u) => !this._c.hide_users.includes(String(u.name).toLowerCase())).length > 1;
       if (this._c.ask_who && many) { this._who = this._who === id ? null : id; this._draw(); } else this._act(id, 'done');
     } else if (d.by) this._act(this._who, 'done', Number(d.by));
-    else if (d.open) { const id = Number(d.open); this._open = this._open === id ? null : id; this._who = null; this._draw(); }
+    else if (d.open) { const id = Number(d.open); this._open = this._open === id ? null : id; this._who = null; this._del = null; if (this._edit?.id !== this._open) this._edit = null; this._draw(); }
     else if (d.skip) { if (!this._busy) this._act(Number(d.skip), 'skip'); }
     else if ('mic' in d) this._listen();
     else if ('cancel' in d) { this._who = null; this._draw(); }
     else if ('undo' in d) this._act(this._toast.undo, 'undo');
+    else if (d.edit) { const t = this._s.tasks.find((x) => x.id === Number(d.edit)); if (t) this._startEdit(t); }
+    else if ('ecancel' in d) { this._edit = null; this._draw(); }
+    else if (d.del) { this._del = Number(d.del); this._draw(); }
+    else if ('delno' in d) { this._del = null; this._draw(); }
+    else if (d.delyes) { if (!this._busy) this._delete(Number(d.delyes)); }
   }
 }
 

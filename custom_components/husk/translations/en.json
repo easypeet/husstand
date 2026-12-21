@@ -66,5 +66,21 @@
         }
       }
     }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Voice",
+        "description": "Settings for talking to Husk.",
+        "data": {
+          "pause": "Pause before Assist stops listening",
+          "smart": "Use an AI model when a phrase is unclear"
+        },
+        "data_description": {
+          "pause": "Home Assistant normally stops after 0.7 seconds of silence. This applies to all voice assistants that use Home Assistant Cloud or other speech-to-text without its own pause detection.",
+          "smart": "Uses the AI Task entity, for example Home Assistant Cloud. Only phrases the normal interpretation is unsure of are sent."
+        }
+      }
+    }
   }
 }

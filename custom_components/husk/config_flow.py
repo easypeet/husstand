@@ -7,18 +7,26 @@ from typing import Any
 
 import probatio as vol
 
-from homeassistant.config_entries import ConfigFlow, ConfigFlowResult
+from homeassistant.config_entries import ConfigEntry, ConfigFlow, ConfigFlowResult, OptionsFlowWithReload
+from homeassistant.core import callback
+from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.service_info.hassio import HassioServiceInfo
 
 from .api import HuskApi, HuskAuthError, HuskError
-from .const import CONF_TOKEN, CONF_URL, DOMAIN
+from .const import CONF_PAUSE, CONF_SMART, CONF_TOKEN, CONF_URL, DEFAULT_PAUSE, DOMAIN
 
 
 class HuskConfigFlow(ConfigFlow, domain=DOMAIN):
     """Finner appen av seg selv, eller tar imot adresse og token."""
 
     VERSION = 1
+
+    @staticmethod
+    @callback
+    def async_get_options_flow(config_entry: ConfigEntry) -> HuskOptionsFlow:
+        """Innstillinger for tale."""
+        return HuskOptionsFlow()
 
     def __init__(self) -> None:
         self._found: dict[str, str] = {}
@@ -89,3 +97,21 @@ class HuskConfigFlow(ConfigFlow, domain=DOMAIN):
         return self.async_show_form(
             step_id="reauth_confirm", data_schema=vol.Schema({vol.Required(CONF_TOKEN): str}), errors=errors
         )
+
+
+class HuskOptionsFlow(OptionsFlowWithReload):
+    """Hvor lenge Assist venter, og om en språkmodell kan hjelpe til."""
+
+    async def async_step_init(self, user_input: dict[str, Any] | None = None) -> ConfigFlowResult:
+        """Én side med innstillinger."""
+        if user_input is not None:
+            return self.async_create_entry(data=user_input)
+        schema = vol.Schema(
+            {
+                vol.Required(CONF_PAUSE, default=DEFAULT_PAUSE): selector.NumberSelector(
+                    selector.NumberSelectorConfig(min=0.7, max=3.0, step=0.1, unit_of_measurement="s", mode=selector.NumberSelectorMode.SLIDER)
+                ),
+                vol.Required(CONF_SMART, default=True): selector.BooleanSelector(),
+            }
+        )
+        return self.async_show_form(step_id="init", data_schema=self.add_suggested_values_to_schema(schema, self.config_entry.options))
